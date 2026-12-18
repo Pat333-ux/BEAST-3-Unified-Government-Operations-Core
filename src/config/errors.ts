@@ -13,32 +13,45 @@ export interface BeastErrorDetails {
   details?: Record<string, unknown>;
 }
 
+export interface BeastErrorResponse {
+  error: {
+    code: BeastErrorCode;
+    message: string;
+    correlationId?: string;
+  };
+}
+
 export class BeastError extends Error {
   public readonly code: BeastErrorCode;
   public readonly statusCode: number;
   public readonly retryable: boolean;
   public readonly correlationId?: string;
-  public readonly details?: Record<string, unknown>;
+  public readonly details?: Readonly<Record<string, unknown>>;
 
   constructor(options: BeastErrorDetails) {
     super(options.message);
 
-    this.name = "BeastError";
+    this.name = new.target.name;
     this.code = options.code;
     this.statusCode = options.statusCode;
     this.retryable = options.retryable;
+
     this.correlationId = options.correlationId;
-    this.details = options.details;
+    this.details = options.details
+      ? Object.freeze({ ...options.details })
+      : undefined;
 
     Object.setPrototypeOf(this, new.target.prototype);
   }
 
-  toJSON() {
+  toJSON(): BeastErrorResponse {
     return {
       error: {
         code: this.code,
         message: this.message,
-        correlationId: this.correlationId
+        ...(this.correlationId
+          ? { correlationId: this.correlationId }
+          : {})
       }
     };
   }
@@ -52,8 +65,6 @@ export class ValidationError extends BeastError {
       statusCode: 400,
       retryable: false
     });
-
-    this.name = "ValidationError";
   }
 }
 
@@ -65,8 +76,6 @@ export class AuthenticationError extends BeastError {
       statusCode: 401,
       retryable: false
     });
-
-    this.name = "AuthenticationError";
   }
 }
 
@@ -78,8 +87,6 @@ export class AuthorizationError extends BeastError {
       statusCode: 403,
       retryable: false
     });
-
-    this.name = "AuthorizationError";
   }
 }
 
@@ -91,8 +98,6 @@ export class NotFoundError extends BeastError {
       statusCode: 404,
       retryable: false
     });
-
-    this.name = "NotFoundError";
   }
 }
 
@@ -104,8 +109,6 @@ export class ServiceUnavailableError extends BeastError {
       statusCode: 503,
       retryable: true
     });
-
-    this.name = "ServiceUnavailableError";
   }
 }
 
@@ -117,8 +120,6 @@ export class IntegrationError extends BeastError {
       statusCode: 502,
       retryable: true
     });
-
-    this.name = "IntegrationError";
   }
 }
 
@@ -130,8 +131,6 @@ export class DuplicateRequestError extends BeastError {
       statusCode: 409,
       retryable: false
     });
-
-    this.name = "DuplicateRequestError";
   }
 }
 
@@ -143,8 +142,6 @@ export class RateLimitError extends BeastError {
       statusCode: 429,
       retryable: true
     });
-
-    this.name = "RateLimitError";
   }
 }
 
@@ -156,11 +153,16 @@ export class InternalError extends BeastError {
       statusCode: 500,
       retryable: false
     });
-
-    this.name = "InternalError";
   }
 }
 
+/**
+ * Converts unknown exceptions into safe platform errors.
+ *
+ * Known BeastError instances retain their original classification.
+ * Unexpected exceptions receive a generic message so internal
+ * implementation details are not disclosed to API consumers.
+ */
 export function normalizeError(error: unknown): BeastError {
   if (error instanceof BeastError) {
     return error;
