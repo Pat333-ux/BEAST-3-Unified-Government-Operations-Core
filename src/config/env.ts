@@ -11,7 +11,25 @@ const booleanSchema = z
 const positiveInteger = z.coerce
   .number()
   .int()
-  .positive();
+  .positive()
+  .safe();
+
+const optionalUrl = z
+  .string()
+  .trim()
+  .refine(
+    (value) => {
+      if (!value) return true;
+
+      try {
+        const parsed = new URL(value);
+        return parsed.protocol === "https:";
+      } catch {
+        return false;
+      }
+    },
+    "External service URLs must use HTTPS."
+  );
 
 const environmentSchema = z.object({
   NODE_ENV: z
@@ -21,27 +39,34 @@ const environmentSchema = z.object({
   APP_NAME: z
     .string()
     .min(1)
+    .max(128)
     .default("BEAST-3-Unified-Government-Operations-Core"),
 
-  APP_VERSION: z.string().min(1).default("1.0.0"),
+  APP_VERSION: z.string().min(1).max(32).default("1.0.0"),
 
-  PORT: positiveInteger.default(3000),
+  PORT: positiveInteger.max(65535).default(3000),
 
   HOST: z.string().min(1).default("127.0.0.1"),
 
-  API_PREFIX: z.string().startsWith("/").default("/api/v1"),
+  API_PREFIX: z
+    .string()
+    .regex(/^\/[a-zA-Z0-9/_-]*$/)
+    .default("/api/v1"),
 
-  API_REQUEST_TIMEOUT_MS: positiveInteger.default(30000),
+  API_REQUEST_TIMEOUT_MS: positiveInteger.max(120000).default(30000),
 
-  API_MAX_REQUEST_SIZE: z.string().default("1mb"),
+  API_MAX_REQUEST_SIZE: z
+    .string()
+    .regex(/^[1-9][0-9]*(kb|mb)$/i)
+    .default("1mb"),
 
-  JWT_ISSUER: z.string().min(1),
+  JWT_ISSUER: z.string().min(1).max(255),
 
-  JWT_AUDIENCE: z.string().min(1),
+  JWT_AUDIENCE: z.string().min(1).max(255),
 
   JWT_PUBLIC_KEY_PATH: z.string().default(""),
 
-  JWT_JWKS_URL: z.string().url().optional().or(z.literal("")),
+  JWT_JWKS_URL: optionalUrl.optional().default(""),
 
   JWT_CLOCK_TOLERANCE_SECONDS: z.coerce
     .number()
@@ -62,27 +87,27 @@ const environmentSchema = z.object({
 
   DATABASE_URL: z.string().default(""),
 
-  DATABASE_POOL_MIN: z.coerce.number().int().min(0).default(2),
+  DATABASE_POOL_MIN: z.coerce.number().int().min(0).max(100).default(2),
 
-  DATABASE_POOL_MAX: positiveInteger.default(10),
+  DATABASE_POOL_MAX: positiveInteger.max(100).default(10),
 
   SERVICE_REGISTRY_ENABLED: booleanSchema.default("true"),
 
-  SERVICE_REGISTRY_REFRESH_SECONDS: positiveInteger.default(60),
+  SERVICE_REGISTRY_REFRESH_SECONDS: positiveInteger.max(86400).default(60),
 
-  SERVICE_HEALTH_CHECK_TIMEOUT_MS: positiveInteger.default(5000),
+  SERVICE_HEALTH_CHECK_TIMEOUT_MS: positiveInteger.max(120000).default(5000),
 
   INTEGRATION_ENGINE_ENABLED: booleanSchema.default("false"),
 
-  INTEGRATION_REQUEST_TIMEOUT_MS: positiveInteger.default(15000),
+  INTEGRATION_REQUEST_TIMEOUT_MS: positiveInteger.max(120000).default(15000),
 
   INTEGRATION_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(3),
 
-  INTEGRATION_REPLAY_WINDOW_SECONDS: positiveInteger.default(300),
+  INTEGRATION_REPLAY_WINDOW_SECONDS: positiveInteger.max(3600).default(300),
 
   AUDIT_ENGINE_ENABLED: booleanSchema.default("true"),
 
-  AUDIT_RETENTION_DAYS: positiveInteger.default(365),
+  AUDIT_RETENTION_DAYS: positiveInteger.max(36500).default(365),
 
   AUDIT_HASH_ALGORITHM: z.literal("sha256").default("sha256"),
 
@@ -94,13 +119,13 @@ const environmentSchema = z.object({
 
   RATE_LIMIT_ENABLED: booleanSchema.default("true"),
 
-  RATE_LIMIT_WINDOW_MS: positiveInteger.default(60000),
+  RATE_LIMIT_WINDOW_MS: positiveInteger.max(3600000).default(60000),
 
-  RATE_LIMIT_MAX_REQUESTS: positiveInteger.default(100),
+  RATE_LIMIT_MAX_REQUESTS: positiveInteger.max(100000).default(100),
 
-  EXTERNAL_INTEGRATION_BASE_URL: z.string().default(""),
+  EXTERNAL_INTEGRATION_BASE_URL: optionalUrl.default(""),
 
-  EXTERNAL_INTEGRATION_CLIENT_ID: z.string().default(""),
+  EXTERNAL_INTEGRATION_CLIENT_ID: z.string().max(255).default(""),
 
   EXTERNAL_INTEGRATION_SECRET: z.string().default(""),
 
@@ -116,13 +141,26 @@ const environmentSchema = z.object({
 
   TRUST_PROXY: booleanSchema.default("false"),
 
-  SHUTDOWN_TIMEOUT_MS: positiveInteger.default(10000)
+  SHUTDOWN_TIMEOUT_MS: positiveInteger.max(120000).default(10000)
 }).superRefine((config, context) => {
   if (config.DATABASE_POOL_MIN > config.DATABASE_POOL_MAX) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["DATABASE_POOL_MIN"],
       message: "DATABASE_POOL_MIN cannot exceed DATABASE_POOL_MAX."
+    });
+  }
+
+  if (
+    config.INTEGRATION_ENGINE_ENABLED &&
+    (!config.EXTERNAL_INTEGRATION_BASE_URL ||
+      !config.EXTERNAL_INTEGRATION_CLIENT_ID ||
+      config.EXTERNAL_INTEGRATION_SECRET.length < 32)
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["INTEGRATION_ENGINE_ENABLED"],
+      message: "Enabled integrations require an HTTPS endpoint, client ID, and secret of at least 32 characters."
     });
   }
 
@@ -148,6 +186,30 @@ const environmentSchema = z.object({
         code: z.ZodIssueCode.custom,
         path: ["CORS_ALLOWED_ORIGINS"],
         message: "Wildcard CORS origins are not permitted in production."
+      });
+    }
+
+    if (config.HOST === "127.0.0.1" || config.HOST === "localhost") {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["HOST"],
+        message: "Production HOST must be explicitly configured."
+      });
+    }
+
+    if (!config.DATABASE_URL) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["DATABASE_URL"],
+        message: "Production requires an explicitly configured database."
+      });
+    }
+
+    if (!config.AUDIT_ENGINE_ENABLED) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["AUDIT_ENGINE_ENABLED"],
+        message: "The audit engine must be enabled in production."
       });
     }
   }
